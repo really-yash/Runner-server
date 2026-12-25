@@ -179,7 +179,7 @@ def supervise():
                         return
                     idle = all(line in {"0 bash", "0 sh", "0 zsh"} for line in panes.stdout.splitlines())
                     detached = (detached or time.monotonic()) if idle else None
-                    if detached and time.monotonic() - detached > 15 * 60:
+                    if detached and time.monotonic() - detached > 60 * 60:
                         print("Closed idle detached shell.")
                         return
             time.sleep(8)

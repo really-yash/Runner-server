@@ -14,7 +14,7 @@ on:
       nodes:
         description: Runner count
         type: choice
-        default: '1'
+        default: '20'
         options: ['1', '10', '15', '20']
 
 permissions:
