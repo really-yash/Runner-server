@@ -1,0 +1,66 @@
+#!/bin/bash
+# Distribute only single-source compile steps for the tested Android toolchain.
+# Passes the absolute compiler path to distcc so workers never fall back to
+# system Ubuntu clang, adds -Wno-register for clang++ (split preprocess loses
+# system-header suppression on glibc byteswap macros), keeps local sidecar/
+# profile/plugin compiles on rom0 (preserving the original relative compiler
+# path so depfiles stay relocatable and workers never get poisoned into
+# backoff), and strips the checkout prefix from -MF depfiles after distcc.
+set -eu
+state=/home/runner/.rom
+if [[ -s $state/active-clang && ( ${1##*/} == clang || ${1##*/} == clang++ ) && " $* " == *" -c "* ]]; then
+    orig=$1
+    active=$(cat "$state/active-clang")
+    top=${active%/prebuilts/clang/host/linux-x86/*}
+    if [[ $orig == /proc/self/cwd/* ]]; then
+        compiler=$(realpath -ms -- "$(pwd -P)/${orig#/proc/self/cwd/}")
+    elif [[ $orig == /* ]]; then
+        compiler=$(realpath -ms -- "$orig")
+    else
+        compiler=$(realpath -ms -- "$(pwd -P)/$orig")
+    fi
+    if [[ ${compiler%/*} == "$active/bin" ]]; then
+        shift
+        # Keep compiles that reference local sidecar/plugin/profile files on rom0
+        # so missing files on workers don't fail and trigger distcc backoff.
+        case " $* " in
+            *" -fsanitize-ignorelist="*|*" -fsanitize-blacklist="*|*" -fprofile-list="*)
+                exec "$orig" "$@"
+                ;;
+            *" -fprofile-use="*|*" -fprofile-instr-use="*|*" -fprofile-sample-use="*)
+                exec "$orig" "$@"
+                ;;
+            *" -fpass-plugin="*|*" -fsanitize-coverage-allowlist="*|*" -fsanitize-coverage-ignorelist="*)
+                exec "$orig" "$@"
+                ;;
+            *" -Xclang -load "*|*" @"*)
+                exec "$orig" "$@"
+                ;;
+        esac
+        depfile=""
+        prev=""
+        for arg in "$@"; do
+            if [[ $prev == "-MF" ]]; then
+                depfile=$arg
+                break
+            fi
+            prev=$arg
+        done
+        extra=()
+        if [[ ${compiler##*/} == clang++ ]]; then
+            extra+=("-Wno-register")
+        fi
+        export HOME=/home/runner PATH=/usr/bin:/bin:$PATH DISTCC_BACKOFF_PERIOD=5
+        if [[ -n $depfile ]]; then
+            rc=0
+            /usr/bin/distcc "$compiler" "$@" "${extra[@]}" || rc=$?
+            if [[ $rc -eq 0 && -f $depfile ]]; then
+                # Strip absolute checkout prefix from depfile entries so siso sees relative paths.
+                sed -i "s|$top/||g" "$depfile"
+            fi
+            exit "$rc"
+        fi
+        exec /usr/bin/distcc "$compiler" "$@" "${extra[@]}"
+    fi
+fi
+exec "$@"

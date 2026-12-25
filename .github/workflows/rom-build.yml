@@ -1,0 +1,88 @@
+name: ROM development
+run-name: ROM ${{ inputs.session }}
+on:
+  workflow_dispatch:
+    inputs:
+      session:
+        description: Termux session ID
+        required: true
+        type: string
+      phone_key:
+        description: Public Ed25519 key
+        required: true
+        type: string
+      nodes:
+        description: Runner count
+        type: choice
+        default: '1'
+        options: ['1', '10', '15', '20']
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: rom-development
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner &&
+      github.ref_name == github.event.repository.default_branch &&
+      github.ref_type == 'branch' && github.event.repository.private == false
+    strategy:
+      fail-fast: true
+      matrix:
+        node: ${{ fromJSON(inputs.nodes == '20' && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19]' || inputs.nodes == '15' && '[0,1,2,3,4,5,6,7,8,9,10,11,12,13,14]' || inputs.nodes == '10' && '[0,1,2,3,4,5,6,7,8,9]' || '[0]') }}
+    name: ROM node ${{ matrix.node }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      NODE: ${{ matrix.node }}
+      NODES: ${{ inputs.nodes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .rom-ci
+          sparse-checkout-cone-mode: false
+      - name: Install build tools
+        run: bash .rom-ci/prepare.sh
+      - name: Join private build network
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4.4.0
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: rom-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.node }}
+          args: --accept-dns=false
+          use-cache: 'false'
+      - name: Disable subnet routes
+        run: sudo tailscale set --accept-routes=false
+      - name: Create one-time host and cluster keys
+        run: python3 .rom-ci/node.py identity
+      - name: Share only public connection data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rom-peer-${{ github.run_attempt }}-${{ matrix.node }}
+          path: ${{ runner.temp }}/peer.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Verify peers and start SSH
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PHONE_KEY: ${{ inputs.phone_key }}
+        run: python3 .rom-ci/node.py join
+      - name: Test compiler workers and measure storage
+        if: matrix.node == 0
+        run: python3 .rom-ci/node.py test
+      - name: Signal phone
+        if: matrix.node == 0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: rom-ready-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/peer.json
+          retention-days: 1
+          if-no-files-found: error
+      - name: Build and debug this project
+        run: python3 .rom-ci/node.py supervise
